@@ -1,6 +1,11 @@
 #include "strategies.h"
 
+#include <algorithm>
+#include <fstream>
 #include <iomanip>
+#include <sstream>
+#include <stdexcept>
+#include <vector>
 #include <limits>
 #include <string>
 
@@ -15,16 +20,134 @@ struct PaperPosition {
     int target = 0;
     int fills = 0;
     double cash = 0;
+    double fees = 0;
 
-    void fillAt(double price) {
+    void fillAt(double price, double feePerOrder = 0, double slippageBps = 0) {
         const int traded = target - shares;
         if (traded != 0) {
-            cash -= traded * price;
+            const double slippage = price * slippageBps / 10000;
+            cash -= traded * price + std::abs(traded) * slippage;
+            fees += feePerOrder;
             shares = target;
             ++fills;
         }
     }
 };
+
+struct HistoricalBar {
+    double open;
+    double close;
+};
+
+std::vector<std::string> csvFields(const std::string& row) {
+    std::istringstream stream(row);
+    std::vector<std::string> fields;
+    std::string field;
+    while (std::getline(stream, field, ',')) {
+        const auto first = field.find_first_not_of(" \t\r");
+        const auto last = field.find_last_not_of(" \t\r");
+        fields.push_back(first == std::string::npos ? "" : field.substr(first, last - first + 1));
+    }
+    return fields;
+}
+
+double parseNumber(const std::string& field, double minimum) {
+    std::size_t end = 0;
+    const double value = std::stod(field, &end);
+    if (end != field.size() || !std::isfinite(value) || value < minimum) {
+        throw std::runtime_error("invalid numeric value");
+    }
+    return value;
+}
+
+int runHistoricalReplay(const char* path, const char* fee, const char* slippage) {
+    try {
+        const double feePerOrder = parseNumber(fee, 0);
+        const double slippageBps = parseNumber(slippage, 0);
+        if (slippageBps >= 10000) {
+            throw std::runtime_error("slippage must be less than 10000 basis points");
+        }
+        std::ifstream input(path);
+        std::string row;
+        if (!std::getline(input, row)) {
+            throw std::runtime_error("cannot read the CSV header");
+        }
+        if (row.compare(0, 3, "\xEF\xBB\xBF") == 0) {
+            row.erase(0, 3);
+        }
+        auto headers = csvFields(row);
+        for (auto& header : headers) {
+            for (auto& character : header) {
+                if (character >= 'A' && character <= 'Z') {
+                    character = static_cast<char>(character + ('a' - 'A'));
+                }
+            }
+        }
+        const auto close = std::find(headers.begin(), headers.end(), "close");
+        if (close == headers.end()) {
+            throw std::runtime_error("CSV must have a Close column");
+        }
+        const auto open = std::find(headers.begin(), headers.end(), "open");
+        const auto closeIndex = static_cast<std::size_t>(close - headers.begin());
+        const auto openIndex = open == headers.end() ? closeIndex
+            : static_cast<std::size_t>(open - headers.begin());
+
+        std::vector<HistoricalBar> bars;
+        std::size_t lineNumber = 1;
+        while (std::getline(input, row)) {
+            ++lineNumber;
+            if (row.find_first_not_of(" \t\r") == std::string::npos) {
+                continue;
+            }
+            const auto fields = csvFields(row);
+            try {
+                const double openPrice = parseNumber(fields.at(openIndex), 0);
+                const double closePrice = parseNumber(fields.at(closeIndex), 0);
+                if (openPrice == 0 || closePrice == 0) {
+                    throw std::runtime_error("prices must be positive");
+                }
+                bars.push_back({openPrice, closePrice});
+            } catch (const std::exception&) {
+                throw std::runtime_error("invalid opening or closing price on CSV line " + std::to_string(lineNumber));
+            }
+        }
+        if (input.bad() || bars.size() < 6) {
+            throw std::runtime_error("a readable CSV with at least six prices is required");
+        }
+
+        Strategies strategies;
+        PaperPosition momentum;
+        PaperPosition reversion;
+        for (const auto& bar : bars) {
+            momentum.fillAt(bar.open, feePerOrder, slippageBps);
+            reversion.fillAt(bar.open, feePerOrder, slippageBps);
+            if (const auto signals = strategies.update(bar.close)) {
+                momentum.target = signals->momentum;
+                reversion.target = signals->meanReversion;
+            }
+        }
+        for (auto* position : {&momentum, &reversion}) {
+            position->target = 0;
+            position->fillAt(bars.back().close, feePerOrder, slippageBps);
+        }
+
+        std::cout << "Historical replay | " << bars.size() << " observations | fill at next "
+                  << (open == headers.end() ? "close" : "open") << " | max 1 share per strategy\n"
+                  << std::fixed << std::setprecision(2);
+        const auto printResult = [](const char* name, const PaperPosition& position) {
+            std::cout << name << " | fills: " << position.fills
+                      << " | P&L before commissions: $" << position.cash
+                      << " | commissions: $" << position.fees
+                      << " | net P&L: $" << position.cash - position.fees << '\n';
+        };
+        printResult("Momentum", momentum);
+        printResult("Mean reversion", reversion);
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << "Historical replay: " << error.what() << '\n';
+        return 2;
+    }
+}
 
 int runMinuteReplay() {
     Strategies strategies;
@@ -63,6 +186,9 @@ int runMinuteReplay() {
 int main(int argc, char** argv) {
     const std::string mode = argc > 1 ? argv[1] : "";
     Strategies strategies;
+    if (argc >= 3 && argc <= 5 && mode == "--history") {
+        return runHistoricalReplay(argv[2], argc >= 4 ? argv[3] : "0", argc == 5 ? argv[4] : "0");
+    }
     if (argc == 2 && mode == "--minute-replay") {
         return runMinuteReplay();
     }
@@ -102,6 +228,6 @@ int main(int argc, char** argv) {
         return 2;
     }
 #endif
-    std::cerr << "Usage: QuantIbkrExample --demo | --minute-replay | --self-test | --ibkr SYMBOL tws|gateway | --paper-spy ACCOUNT | --paper-check ACCOUNT | --paper-aapl ACCOUNT | --paper-check-aapl ACCOUNT\n";
+    std::cerr << "Usage: QuantIbkrExample --demo | --minute-replay | --history CSV [FEE_PER_ORDER_USD] [SLIPPAGE_BPS] | --self-test | --ibkr SYMBOL tws|gateway | --paper-spy ACCOUNT | --paper-check ACCOUNT | --paper-aapl ACCOUNT | --paper-check-aapl ACCOUNT\n";
     return 2;
 }
