@@ -9,6 +9,7 @@
 struct Signals {
     int momentum;
     int meanReversion;
+    double movingAverageGapBps;
 };
 
 class Strategies {
@@ -28,7 +29,7 @@ public:
         prices_.pop_front();
         return Signals{
             (fast > slow) - (fast < slow),
-            (deviation < -0.005) - (deviation > 0.005)
+            (deviation < -0.005) - (deviation > 0.005), (fast - slow) / slow * 10000
         };
     }
 

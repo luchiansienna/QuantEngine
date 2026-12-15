@@ -1,4 +1,5 @@
 #include "strategies.h"
+#include "replay_csv.h"
 
 #include <algorithm>
 #include <fstream>
@@ -13,6 +14,8 @@
 int runIbkr(const std::string& symbol, int port);
 int runPaper(const std::string& account, bool checkOnly, const std::string& symbol);
 #endif
+
+int runDailyReplay(const char* prices, const char* calendar, bool takeProfitOnly);
 
 namespace {
 struct PaperPosition {
@@ -39,31 +42,11 @@ struct HistoricalBar {
     double close;
 };
 
-std::vector<std::string> csvFields(const std::string& row) {
-    std::istringstream stream(row);
-    std::vector<std::string> fields;
-    std::string field;
-    while (std::getline(stream, field, ',')) {
-        const auto first = field.find_first_not_of(" \t\r");
-        const auto last = field.find_last_not_of(" \t\r");
-        fields.push_back(first == std::string::npos ? "" : field.substr(first, last - first + 1));
-    }
-    return fields;
-}
-
-double parseNumber(const std::string& field, double minimum) {
-    std::size_t end = 0;
-    const double value = std::stod(field, &end);
-    if (end != field.size() || !std::isfinite(value) || value < minimum) {
-        throw std::runtime_error("invalid numeric value");
-    }
-    return value;
-}
-
-int runHistoricalReplay(const char* path, const char* fee, const char* slippage) {
+int runHistoricalReplay(const char* path, const char* fee, const char* slippage, const char* gap, bool inverseMomentum) {
     try {
         const double feePerOrder = parseNumber(fee, 0);
         const double slippageBps = parseNumber(slippage, 0);
+        const double gapBps = parseNumber(gap, 0);
         if (slippageBps >= 10000) {
             throw std::runtime_error("slippage must be less than 10000 basis points");
         }
@@ -122,7 +105,9 @@ int runHistoricalReplay(const char* path, const char* fee, const char* slippage)
             momentum.fillAt(bar.open, feePerOrder, slippageBps);
             reversion.fillAt(bar.open, feePerOrder, slippageBps);
             if (const auto signals = strategies.update(bar.close)) {
-                momentum.target = signals->momentum;
+                if (std::abs(signals->movingAverageGapBps) >= gapBps) {
+                    momentum.target = inverseMomentum ? -signals->momentum : signals->momentum;
+                }
                 reversion.target = signals->meanReversion;
             }
         }
@@ -140,7 +125,7 @@ int runHistoricalReplay(const char* path, const char* fee, const char* slippage)
                       << " | commissions: $" << position.fees
                       << " | net P&L: $" << position.cash - position.fees << '\n';
         };
-        printResult("Momentum", momentum);
+        printResult(inverseMomentum ? "Inverse momentum" : "Momentum", momentum);
         printResult("Mean reversion", reversion);
         return 0;
     } catch (const std::exception& error) {
@@ -186,8 +171,11 @@ int runMinuteReplay() {
 int main(int argc, char** argv) {
     const std::string mode = argc > 1 ? argv[1] : "";
     Strategies strategies;
-    if (argc >= 3 && argc <= 5 && mode == "--history") {
-        return runHistoricalReplay(argv[2], argc >= 4 ? argv[3] : "0", argc == 5 ? argv[4] : "0");
+    if (argc == 4 && (mode == "--daily-strategies" || mode == "--take-profit")) {
+        return runDailyReplay(argv[2], argv[3], mode == "--take-profit");
+    }
+    if (argc >= 3 && argc <= 6 && (mode == "--history" || mode == "--history-inverse")) {
+        return runHistoricalReplay(argv[2], argc >= 4 ? argv[3] : "0", argc >= 5 ? argv[4] : "0", argc == 6 ? argv[5] : "0", mode == "--history-inverse");
     }
     if (argc == 2 && mode == "--minute-replay") {
         return runMinuteReplay();
@@ -228,6 +216,6 @@ int main(int argc, char** argv) {
         return 2;
     }
 #endif
-    std::cerr << "Usage: QuantIbkrExample --demo | --minute-replay | --history CSV [FEE_PER_ORDER_USD] [SLIPPAGE_BPS] | --self-test | --ibkr SYMBOL tws|gateway | --paper-spy ACCOUNT | --paper-check ACCOUNT | --paper-aapl ACCOUNT | --paper-check-aapl ACCOUNT\n";
+    std::cerr << "Usage: QuantIbkrExample --demo | --minute-replay | --history|--history-inverse CSV [FEE_PER_ORDER_USD] [SLIPPAGE_BPS] [MOMENTUM_GAP_BPS] | --daily-strategies CSV CALENDAR | --take-profit CSV CALENDAR | --self-test | --ibkr SYMBOL tws|gateway | --paper-spy ACCOUNT | --paper-check ACCOUNT | --paper-aapl ACCOUNT | --paper-check-aapl ACCOUNT\n";
     return 2;
 }

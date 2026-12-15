@@ -4,7 +4,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     include(CTest)
 endif()
 
-add_executable(QuantIbkrExample main.cpp)
+add_executable(QuantIbkrExample main.cpp daily_replay.cpp)
 target_compile_features(QuantIbkrExample PRIVATE cxx_std_17)
 if(BUILD_TESTING)
     add_test(NAME QuantIbkrExampleSignals COMMAND QuantIbkrExample --self-test)
