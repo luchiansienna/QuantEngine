@@ -28,3 +28,8 @@ include(CTest)
 if(BUILD_TESTING)
     add_subdirectory(tests)
 endif()
+
+option(QUANT_BUILD_IBKR_EXAMPLE "Build the IBKR market-data strategy example" OFF)
+if(QUANT_BUILD_IBKR_EXAMPLE)
+    add_subdirectory(apps/QuantIbkrExample)
+endif()
