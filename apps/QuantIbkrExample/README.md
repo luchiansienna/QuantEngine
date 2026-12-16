@@ -40,3 +40,15 @@ The command reports net return, ending value, maximum daily drawdown, filled ord
 - The model uses fractional shares, $0.35 per filled order, and zero slippage. It liquidates at the final SPY session close and charges the exit commissions.
 
 The executable reads local CSVs. Filing retrieval, taxonomy mapping, and point-in-time normalization happen upstream.
+
+### Optional free cash flow yield
+
+Pass a fifth portfolio input after the end date to add the two valuation variants.
+
+```powershell
+QuantIbkrExample.exe --portfolio prices.csv filings.csv 2025-01-02 2026-12-14 fcf-yields.csv
+```
+
+The extra CSV header is `symbol,rebalance_date,fcf_yield`. Supply the ratio as a fraction using information available before that session opens. The replay weights the four original factors and free cash flow yield at 20% each. It ranks available yields among the same fundamentally eligible stocks and uses a neutral midpoint when a yield is missing. The original portfolio results remain in the output.
+
+The research replay uses annual operating cash flow less capex divided by prior close times the reported diluted weighted-average share count. The count is aligned with the price split basis, and non-USD cash flow is converted using earlier FX closes. This approximates equity value using filed diluted shares. A data provider can supply a yield computed using historical shares outstanding instead.

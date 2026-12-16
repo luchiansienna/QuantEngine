@@ -26,7 +26,8 @@ struct Snapshot {
 using History = std::map<std::string, Price>;
 using Prices = std::map<std::string, History>;
 using Filings = std::map<std::string, std::vector<Snapshot>>;
-using Picks = std::array<std::vector<std::string>, 6>;
+using Yields = std::map<std::pair<std::string, std::string>, double>;
+using Picks = std::array<std::vector<std::string>, 8>;
 using Rebalances = std::map<std::string, Picks>;
 
 int daysBetween(const std::string& start, const std::string& end) {
@@ -87,7 +88,7 @@ bool aboveTrend(const History& history, History::const_iterator open) {
 }
 
 Rebalances select(const Prices& prices, const Filings& filings, const std::string& start,
-                  const std::string& end) {
+                  const std::string& end, const Yields& yields) {
     Rebalances rebalances;
     const auto& calendar = prices.at("SPY");
     for (auto day = std::next(calendar.begin()); day != calendar.end() && day->first <= end; ++day) {
@@ -120,6 +121,13 @@ Rebalances select(const Prices& prices, const Filings& filings, const std::strin
             }
         }
         std::vector<std::pair<int, std::string>> ranked;
+        std::vector<std::pair<double, std::string>> valued;
+        std::vector<double> monthYields;
+        for (const auto& entry : known) {
+            if (const auto value = yields.find({date, entry.first}); value != yields.end()) {
+                monthYields.push_back(value->second);
+            }
+        }
         for (const auto& [symbol, report] : known) {
             int doubledRank = 0;
             for (const auto& [peer, peerReport] : known) {
@@ -132,8 +140,30 @@ Rebalances select(const Prices& prices, const Filings& filings, const std::strin
                 }
             }
             ranked.emplace_back(-doubledRank, symbol);
+            double valuationRank = 0.5;
+            if (const auto value = yields.find({date, symbol});
+                value != yields.end() && monthYields.size() > 1) {
+                const auto lower = std::count_if(monthYields.begin(), monthYields.end(),
+                    [&](double peer) { return peer < value->second; });
+                const auto ties = std::count(monthYields.begin(), monthYields.end(), value->second);
+                valuationRank = (lower + (ties - 1) / 2.0) / (monthYields.size() - 1);
+            }
+            const double fundamentalRanks = known.size() > 1 ?
+                doubledRank / (2.0 * (known.size() - 1)) : 2.0;
+            const double total = std::round((fundamentalRanks + valuationRank) * 1e12) / 1e12;
+            valued.emplace_back(-total, symbol);
         }
         std::sort(ranked.begin(), ranked.end());
+        std::sort(valued.begin(), valued.end());
+        for (const auto& entry : valued) {
+            const auto& symbol = entry.second;
+            if (inTrend.count(symbol) && picks[7].size() < 5) {
+                picks[7].push_back(symbol);
+                if (picks[6].size() < 3) {
+                    picks[6].push_back(symbol);
+                }
+            }
+        }
         for (const auto& entry : ranked) {
             const auto& symbol = entry.second;
             if (picks[2].size() < 5) {
@@ -210,7 +240,7 @@ struct Portfolio {
 };
 }
 
-int runPortfolioReplay(const char* pricePath, const char* filingPath, const char* from, const char* through) {
+int runPortfolioReplay(const char* pricePath, const char* filingPath, const char* from, const char* through, const char* yieldPath) {
     try {
         if (daysBetween(from, through) < 0) {
             throw std::runtime_error("End date precedes start date");
@@ -251,18 +281,35 @@ int runPortfolioReplay(const char* pricePath, const char* filingPath, const char
                 throw std::runtime_error("Duplicate filing snapshot for " + symbol);
             }
         }
-        const auto rebalances = select(prices, filings, from, through);
+        Yields yields;
+        if (yieldPath) {
+            readRows(yieldPath, "symbol,rebalance_date,fcf_yield", [&](const auto& fields) {
+                if (fields.size() != 3 || !prices.count(fields[0]) ||
+                    !prices.at(fields[0]).count(fields[1])) {
+                    throw std::runtime_error("Expected a symbol and date present in the price file");
+                }
+                const auto value = parseNumber(fields[2], -std::numeric_limits<double>::infinity());
+                if (!yields.emplace(std::make_pair(fields[1], fields[0]), value).second) {
+                    throw std::runtime_error("Duplicate valuation input");
+                }
+            });
+            if (yields.empty()) {
+                throw std::runtime_error("No free cash flow yield rows");
+            }
+        }
+        const auto rebalances = select(prices, filings, from, through, yields);
         if (rebalances.empty()) {
             throw std::runtime_error("No monthly rebalance dates");
         }
-        constexpr std::array<const char*, 6> names{"Fundamentals + trend top 3", "Fundamentals + trend top 5",
-            "Fundamentals top 5", "Trend-filtered watchlist", "Equal-weight watchlist", "SPY"};
+        constexpr std::array<const char*, 8> names{"Fundamentals + trend top 3", "Fundamentals + trend top 5",
+            "Fundamentals top 5", "Trend-filtered watchlist", "Equal-weight watchlist", "SPY", "Fundamentals + yield + trend top 3", "Fundamentals + yield + trend top 5"};
         std::array<Portfolio, names.size()> portfolios;
+        const std::size_t count = yieldPath ? names.size() : 6;
         const auto& calendar = prices.at("SPY");
         const auto end = calendar.upper_bound(through);
         for (auto day = calendar.find(rebalances.begin()->first); day != end; ++day) {
             const auto rebal = rebalances.find(day->first);
-            for (std::size_t i = 0; i < names.size(); ++i) {
+            for (std::size_t i = 0; i < count; ++i) {
                 auto& portfolio = portfolios[i];
                 if (rebal != rebalances.end() && (i != 5 || portfolio.shares.empty())) {
                     portfolio.rebalance(rebal->second[i], prices, day->first);
@@ -272,7 +319,7 @@ int runPortfolioReplay(const char* pricePath, const char* filingPath, const char
         }
         std::cout << "strategy,ending_usd,net_return_pct,max_drawdown_pct,orders,commissions_usd\n"
                   << std::fixed << std::setprecision(6);
-        for (std::size_t i = 0; i < names.size(); ++i) {
+        for (std::size_t i = 0; i < count; ++i) {
             const auto& p = portfolios[i];
             std::cout << names[i] << ',' << p.ending << ',' << 100 * (p.ending / capital - 1)
                       << ',' << 100 * p.drawdown << ',' << p.orders << ',' << p.orders * commission << '\n';
