@@ -17,6 +17,8 @@ int runPaper(const std::string& account, bool checkOnly, const std::string& symb
 
 int runDailyReplay(const char* prices, const char* calendar, bool takeProfitOnly);
 
+int runPortfolioReplay(const char* prices, const char* filings, const char* from, const char* through);
+
 namespace {
 struct PaperPosition {
     int shares = 0;
@@ -171,6 +173,9 @@ int runMinuteReplay() {
 int main(int argc, char** argv) {
     const std::string mode = argc > 1 ? argv[1] : "";
     Strategies strategies;
+    if (argc == 6 && mode == "--portfolio") {
+        return runPortfolioReplay(argv[2], argv[3], argv[4], argv[5]);
+    }
     if (argc == 4 && (mode == "--daily-strategies" || mode == "--take-profit")) {
         return runDailyReplay(argv[2], argv[3], mode == "--take-profit");
     }
@@ -216,6 +221,6 @@ int main(int argc, char** argv) {
         return 2;
     }
 #endif
-    std::cerr << "Usage: QuantIbkrExample --demo | --minute-replay | --history|--history-inverse CSV [FEE_PER_ORDER_USD] [SLIPPAGE_BPS] [MOMENTUM_GAP_BPS] | --daily-strategies CSV CALENDAR | --take-profit CSV CALENDAR | --self-test | --ibkr SYMBOL tws|gateway | --paper-spy ACCOUNT | --paper-check ACCOUNT | --paper-aapl ACCOUNT | --paper-check-aapl ACCOUNT\n";
+    std::cerr << "Usage: QuantIbkrExample --demo | --minute-replay | --history|--history-inverse CSV [FEE_PER_ORDER_USD] [SLIPPAGE_BPS] [MOMENTUM_GAP_BPS] | --daily-strategies CSV CALENDAR | --take-profit CSV CALENDAR | --portfolio PRICES FILINGS FROM THROUGH | --self-test | --ibkr SYMBOL tws|gateway | --paper-spy ACCOUNT | --paper-check ACCOUNT | --paper-aapl ACCOUNT | --paper-check-aapl ACCOUNT\n";
     return 2;
 }
